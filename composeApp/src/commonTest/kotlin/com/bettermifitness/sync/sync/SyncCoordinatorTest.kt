@@ -14,7 +14,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -222,6 +225,85 @@ class SyncCoordinatorTest {
     }
 
     @Test
+    fun queuedManualSync_waitsForRunningSyncThenUsesManualOutcome() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val prefs = FakePrefs(autoSync = false)
+        val coord = coordinator(
+            prefs = prefs,
+            token = "t",
+            session = FakeSession(ok = true, activeUserIdOrNull = "account-a"),
+            runner = BlockingSyncRunner(hold, release),
+            storedAccountId = "account-a",
+        )
+        val first = async { coord.run(requestHealthPermissions = false, recordAsBackground = true) }
+        hold.await()
+        val manual = async(start = CoroutineStart.UNDISPATCHED) {
+            coord.run(requestHealthPermissions = false, expectedUserId = "account-a")
+        }
+        val completedBeforeRelease = manual.isCompleted
+        release.complete(Unit)
+
+        assertEquals(false, completedBeforeRelease)
+        assertEquals(SyncOutcome.Success, first.await())
+        assertEquals(SyncOutcome.Success, manual.await())
+        assertEquals(SyncOutcome.STATUS_SUCCESS, prefs.lastStatus)
+    }
+
+    @Test
+    fun queuedManualSync_rechecksAccountAfterWaiting() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val prefs = FakePrefs()
+        val session = FakeSession(ok = true, activeUserIdOrNull = "account-a")
+        val coord = coordinator(prefs, "t", session = session, runner = BlockingSyncRunner(hold, release), storedAccountId = "account-a")
+        val first = async { coord.run(requestHealthPermissions = false, recordAsBackground = true) }
+        hold.await()
+        val manual = async(start = CoroutineStart.UNDISPATCHED) {
+            coord.run(requestHealthPermissions = false, expectedUserId = "account-a")
+        }
+        session.activeUserIdOrNull = "account-b"
+        release.complete(Unit)
+
+        assertEquals(SyncOutcome.Success, first.await())
+        assertEquals(SyncOutcome.Skipped, manual.await())
+        assertEquals(1, session.staleRefreshes)
+        assertEquals(null, prefs.lastStatus)
+    }
+
+    @Test
+    fun queuedManualSync_skipsIfCredentialsNoLongerBelongToTappedAccount() = runBlocking {
+        val prefs = FakePrefs()
+        val session = FakeSession(ok = true, activeUserIdOrNull = "account-a")
+        val coord = coordinator(prefs, "t", session = session, storedAccountId = "account-b")
+
+        assertEquals(SyncOutcome.Skipped, coord.run(requestHealthPermissions = false, expectedUserId = "account-a"))
+        assertEquals(0, session.staleRefreshes)
+        assertEquals(null, prefs.lastStatus)
+    }
+
+    @Test
+    fun queuedManualSync_cancelledWhileWaitingDoesNotRun() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val prefs = FakePrefs()
+        val session = FakeSession(ok = true, activeUserIdOrNull = "account-a")
+        val coord = coordinator(prefs, "t", session = session, runner = BlockingSyncRunner(hold, release), storedAccountId = "account-a")
+        val first = async { coord.run(requestHealthPermissions = false, recordAsBackground = true) }
+        hold.await()
+        val manual = async(start = CoroutineStart.UNDISPATCHED) {
+            coord.run(requestHealthPermissions = false, expectedUserId = "account-a")
+        }
+        manual.cancelAndJoin()
+        release.complete(Unit)
+
+        assertEquals(SyncOutcome.Success, first.await())
+        assertEquals(1, session.staleRefreshes)
+        assertEquals(null, prefs.lastStatus)
+        assertEquals(false, coord.isRunning.value)
+    }
+
+    @Test
     fun activeSession_rollsPassportForwardBeforeSyncing() = runBlocking {
         val session = FakeSession(ok = true)
         val runner = FakeSyncRunner()
@@ -250,16 +332,20 @@ class SyncCoordinatorTest {
         session: FakeSession = FakeSession(sessionOk),
         health: FakeHealth = FakeHealth(),
         runner: HealthSyncRunner = FakeSyncRunner(),
+        storedAccountId: String? = null,
     ) = SyncCoordinator(
         session = session,
-        credentials = FakeCredentials(token),
+        credentials = FakeCredentials(token, storedAccountId),
         syncPreferences = prefs,
         healthAvailability = health,
         healthPermissions = health,
         repository = runner,
     )
 
-    private class FakeSession(private val ok: Boolean) : SyncSessionPort {
+    private class FakeSession(
+        private val ok: Boolean,
+        override var activeUserIdOrNull: String? = null,
+    ) : SyncSessionPort {
         var staleRefreshes = 0
         override suspend fun ensureActive(): Boolean = ok
         override suspend fun refreshSessionIfStale() {
@@ -267,9 +353,11 @@ class SyncCoordinatorTest {
         }
     }
 
-    private class FakeCredentials(token: String?) : CredentialsPort {
+    private class FakeCredentials(token: String?, private val storedAccountId: String?) : CredentialsPort {
         override val token: Flow<String?> = MutableStateFlow(token)
-        override suspend fun loadCredentials(): MiCredentials? = null
+        override suspend fun loadCredentials(): MiCredentials? = storedAccountId?.let { userId ->
+            MiCredentials(userId, "ssecurity", "serviceToken", "passToken", "deviceId", "sg")
+        }
         override suspend fun saveCredentials(credentials: MiCredentials) = Unit
     }
 

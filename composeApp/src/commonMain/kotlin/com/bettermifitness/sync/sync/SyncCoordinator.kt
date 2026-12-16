@@ -7,26 +7,27 @@ import com.bettermifitness.sync.data.preferences.SyncPreferencesPort
 import com.bettermifitness.sync.data.preferences.SyncSessionPort
 import com.bettermifitness.sync.data.repository.HealthSyncRunner
 import com.bettermifitness.sync.data.repository.SyncRunResult
+import com.bettermifitness.sync.data.repository.completedCount
+import com.bettermifitness.sync.data.repository.currentRunningLabel
 import com.bettermifitness.sync.health.HealthAvailability
 import com.bettermifitness.sync.health.HealthPermissionRequester
 import com.bettermifitness.sync.health.HealthStore
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import com.bettermifitness.sync.data.repository.completedCount
-import com.bettermifitness.sync.data.repository.currentRunningLabel
 
 /**
  * Shared sync policy for UI, background tasks, and Shortcuts.
  * Depends on ISP ports so unit tests inject fakes without DataStore / Health SDKs.
  *
- * **Single-flight:** only one [run] executes at a time. Concurrent callers get
- * [SyncOutcome.AlreadyRunning] immediately (no second Mi API / Health write storm).
+ * **Single-flight:** only one [run] executes at a time. Tile/shortcut work waits for its turn;
+ * other concurrent callers get [SyncOutcome.AlreadyRunning] immediately.
  */
 class SyncCoordinator(
     private val session: SyncSessionPort,
@@ -68,6 +69,7 @@ class SyncCoordinator(
      * @param recordAsBackground when true, updates last background sync timestamp
      * @param resetProgress when true, clears per-metric progress (UI path)
      * @param userInitiated when true, missing login → [SyncOutcome.NotLoggedIn] instead of Skipped
+     * @param expectedUserId for tile/shortcut work only: wait for the lock and skip stale accounts
      */
     suspend fun run(
         rangeDaysOverride: Int = 0,
@@ -76,12 +78,18 @@ class SyncCoordinator(
         recordAsBackground: Boolean = false,
         resetProgress: Boolean = false,
         userInitiated: Boolean = true,
+        expectedUserId: String? = null,
     ): SyncOutcome {
-        if (!runMutex.tryLock()) {
+        if (expectedUserId != null) {
+            runMutex.lock()
+        } else if (!runMutex.tryLock()) {
             return SyncOutcome.AlreadyRunning
         }
         isRunning.value = true
         try {
+            if (expectedUserId != null && credentials.loadCredentials()?.userId != expectedUserId) {
+                return SyncOutcome.Skipped
+            }
             val outcome = runInternal(
                 rangeDaysOverride = rangeDaysOverride,
                 requireAutoSync = requireAutoSync,
@@ -89,6 +97,7 @@ class SyncCoordinator(
                 recordAsBackground = recordAsBackground,
                 resetProgress = resetProgress,
                 userInitiated = userInitiated,
+                expectedUserId = expectedUserId,
             )
             // Do not clobber last sync prefs when we never started work.
             if (outcome !is SyncOutcome.AlreadyRunning) {
@@ -109,14 +118,10 @@ class SyncCoordinator(
         recordAsBackground: Boolean,
         resetProgress: Boolean,
         userInitiated: Boolean,
+        expectedUserId: String?,
     ): SyncOutcome {
-        val token = credentials.token.first()
-        if (token.isNullOrEmpty()) {
-            return notLoggedInOrSkipped(userInitiated, requireAutoSync)
-        }
-
-        if (!session.ensureActive()) {
-            return notLoggedInOrSkipped(userInitiated, requireAutoSync)
+        if (credentials.token.first().isNullOrEmpty() || !session.ensureActive() || !matchesActiveAccount(expectedUserId)) {
+            return if (expectedUserId == null) notLoggedInOrSkipped(userInitiated, requireAutoSync) else SyncOutcome.Skipped
         }
 
         // Roll the passport session forward if it has gone stale, before the auto-sync
@@ -156,6 +161,8 @@ class SyncCoordinator(
             syncPreferences.syncRangeDays.first()
         }
 
+        if (!matchesActiveAccount(expectedUserId)) return SyncOutcome.Skipped
+
         return coroutineScope {
             if (resetProgress) repository.resetProgress()
             val now = Clock.System.now()
@@ -182,6 +189,7 @@ class SyncCoordinator(
                 outcome
             } catch (e: Exception) {
                 progressNotifier.onSyncFinished(false, e.message)
+                if (e is CancellationException) throw e
                 SyncOutcome.Failed(
                     message = e.message,
                     retryable = true,
@@ -191,6 +199,9 @@ class SyncCoordinator(
             }
         }
     }
+
+    private fun matchesActiveAccount(expectedUserId: String?): Boolean =
+        expectedUserId == null || session.activeUserIdOrNull == expectedUserId
 
     private suspend fun recordOutcome(outcome: SyncOutcome, recordAsBackground: Boolean) {
         // Skipped means no work ran (auto-sync off, nothing enabled) — leave the last

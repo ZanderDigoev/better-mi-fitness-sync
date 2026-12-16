@@ -141,6 +141,7 @@ class MiDirectApi(private val client: MiDataClient) {
                     time = obj["time"]?.jsonPrimitive?.long ?: 0,
                     value = valueStr,
                     category = obj["category"]?.jsonPrimitive?.content,
+                    sid = obj["sid"]?.jsonPrimitive?.content,
                 )
             }
             pages++
@@ -270,10 +271,10 @@ class MiDirectApi(private val client: MiDataClient) {
      * Applies a 3-tier fallback (full body composition -> weight+fat -> weight only) in case
      * Xiaomi's cloud rejects extended composition fields for manual entry.
      */
-    suspend fun uploadWeight(
+    internal suspend fun uploadWeight(
         measurement: WeightMeasurement,
         phoneIdOverride: String? = null,
-    ): Boolean {
+    ): WeightUploadResult {
         val phoneId = phoneIdOverride?.takeIf { it.isNotBlank() } ?: client.phoneId
         val sid = "xiaomiwear_app_manually"
         val tzUnits = measurement.tzIn15Min
@@ -281,70 +282,25 @@ class MiDirectApi(private val client: MiDataClient) {
             com.bettermifitness.sync.data.time.MiTimezone.fromPayloadOrNull(it)?.offsetSeconds()
         } ?: 0
 
-        suspend fun postPayload(jsonBody: String): Boolean {
-            return try {
-                val dataList = listOf(
-                    mapOf(
-                        "sid" to sid,
-                        "key" to "weight",
-                        "time" to measurement.timestamp,
-                        "value" to jsonBody,
-                        "zone_offset" to offsetSec,
-                        "zone_name" to "",
-                    ),
-                )
-                val result = client.post(
-                    path = "/app/v1/data/up_fitness_data",
-                    payload = mapOf(
-                        "phone_id" to phoneId,
-                        "data_list" to dataList,
-                    ),
-                )
-                val obj = result.jsonObject
-                val code = obj["code"]?.jsonPrimitive?.content?.toIntOrNull()
-                code == null || code == 0
-            } catch (_: Exception) {
-                false
-            }
+        return uploadWeightWithFallback(measurement) { jsonBody ->
+            val dataList = listOf(
+                mapOf(
+                    "sid" to sid,
+                    "key" to "weight",
+                    "time" to measurement.timestamp,
+                    "value" to jsonBody,
+                    "zone_offset" to offsetSec,
+                    "zone_name" to "",
+                ),
+            )
+            client.post(
+                path = "/app/v1/data/up_fitness_data",
+                payload = mapOf(
+                    "phone_id" to phoneId,
+                    "data_list" to dataList,
+                ),
+            )
         }
-
-        // Tier 1: Full payload with all metrics
-        val fullJson = buildString {
-            append("{")
-            append("\"weight\":${measurement.weightKg}")
-            append(",\"time\":${measurement.timestamp}")
-            tzUnits?.let { append(",\"timezone\":$it") }
-            measurement.bodyFatPercent?.let { append(",\"body_fat_rate\":$it") }
-            measurement.muscleMassKg?.let { append(",\"muscle_rate\":$it") }
-            measurement.boneMassKg?.let { append(",\"bone_mass\":$it") }
-            measurement.basalMetabolismKcal?.let { append(",\"basal_metabolism\":${it.toInt()}") }
-            measurement.waterPercent?.let { append(",\"water_rate\":$it") }
-            append("}")
-        }
-        if (postPayload(fullJson)) return true
-
-        // Tier 2: Weight + Body Fat (if body fat is present)
-        if (measurement.bodyFatPercent != null) {
-            val fatJson = buildString {
-                append("{")
-                append("\"weight\":${measurement.weightKg}")
-                append(",\"time\":${measurement.timestamp}")
-                tzUnits?.let { append(",\"timezone\":$it") }
-                append(",\"body_fat_rate\":${measurement.bodyFatPercent}")
-                append("}")
-            }
-            if (postPayload(fatJson)) return true
-        }
-
-        // Tier 3: Minimal fallback (weight + time + timezone)
-        val minimalJson = buildString {
-            append("{")
-            append("\"weight\":${measurement.weightKg}")
-            append(",\"time\":${measurement.timestamp}")
-            tzUnits?.let { append(",\"timezone\":$it") }
-            append("}")
-        }
-        return postPayload(minimalJson)
     }
 
     /**
@@ -374,6 +330,7 @@ class MiDirectApi(private val client: MiDataClient) {
                 key = entry["key"]?.jsonPrimitive?.content,
                 time = entry["time"]?.jsonPrimitive?.long ?: 0,
                 value = entry["value"]?.jsonPrimitive?.content ?: "",
+                sid = entry["sid"]?.jsonPrimitive?.content,
             )
         } ?: emptyList()
         return FitnessResponse(
@@ -396,6 +353,7 @@ class MiDirectApi(private val client: MiDataClient) {
                 key = entry["key"]?.jsonPrimitive?.content,
                 time = entry["time"]?.jsonPrimitive?.long ?: 0,
                 value = entry["value"]?.jsonPrimitive?.content ?: "",
+                sid = entry["sid"]?.jsonPrimitive?.content,
             )
         } ?: emptyList()
         return FitnessResponse(

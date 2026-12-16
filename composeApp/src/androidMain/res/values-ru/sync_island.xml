@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="island_channel">Синхронизация данных</string>
+    <string name="island_channel_description">Прогресс синхронизации Mi Fitness с Health Connect</string>
+    <string name="island_count">Синхронизация · %1$d из %2$d</string>
+    <string name="island_metric_count">%1$s · %2$d из %3$d</string>
+    <string name="island_succeeded">Синхронизация завершена</string>
+    <string name="island_failed">Не удалось завершить синхронизацию</string>
+    <string name="island_idle">Синхронизация не запущена</string>
+    <string name="island_open_app">Открыть приложение</string>
+    <string name="island_close">Закрыть</string>
+</resources>

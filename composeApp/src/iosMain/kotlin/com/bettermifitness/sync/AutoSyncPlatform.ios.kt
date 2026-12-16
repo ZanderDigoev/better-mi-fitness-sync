@@ -17,6 +17,9 @@ actual object AutoSyncPlatform {
         AutoSyncBridge.invokeCancel()
     }
 
+    // No tile or launcher sync work on iOS.
+    actual suspend fun cancelManualSync() = Unit
+
     actual fun backgroundRefreshStatusLabel(): String {
         return AutoSyncBridge.invokeStatus()
     }

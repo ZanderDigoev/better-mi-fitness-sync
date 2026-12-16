@@ -10,8 +10,8 @@ fun appVersionProp(name: String, envKey: String, default: String): String =
         ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
         ?: default
 
-val appVersionName: String = appVersionProp("versionName", "VERSION_NAME", "1.0.18")
-val appVersionCode: Int = appVersionProp("versionCode", "VERSION_CODE", "1000018").toInt()
+val appVersionName: String = appVersionProp("versionName", "VERSION_NAME", "1.0.19")
+val appVersionCode: Int = appVersionProp("versionCode", "VERSION_CODE", "1000019").toInt()
 
 android {
     namespace = "com.bettermifitness.sync"
@@ -78,5 +78,6 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 dependencies {
     implementation(project(":composeApp"))
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.work.runtime)
     implementation(libs.health.connect)
 }

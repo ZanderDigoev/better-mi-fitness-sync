@@ -24,6 +24,14 @@ object HealthRecordIds {
      */
     const val WORKOUT_ADJUSTMENT_VERSION_BUMP = 1_000_000_000_000L
 
+    // Must exceed the old distance cap (500 km * 1000 * 1e6) plus workout adjustment.
+    private const val ACTIVITY_SOURCE_VERSION_BUMP = 1_000_000_000_000_000L
+
+    /** Same record ID; corrected values replace the old, larger phone + wearable totals. */
+    fun deduplicatedActivityVersion(counter: Long, workoutAdjusted: Boolean, vararg salt: Any?): Long =
+        ACTIVITY_SOURCE_VERSION_BUMP + counterVersion(counter, *salt) +
+            if (workoutAdjusted) WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L
+
     fun heartRateWindow(windowStartEpochSec: Long): String =
         "mifit-hr-$windowStartEpochSec"
 
