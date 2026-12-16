@@ -8,6 +8,16 @@ import kotlin.test.assertTrue
 class HealthRecordIdsTest {
 
     @Test
+    fun sourceDedupVersionReplacesOlderInflatedActivity() {
+        val hour = 1_700_000_000L
+        val old = HealthRecordIds.counterVersion(500_000_000, hour) + HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP
+        val corrected = HealthRecordIds.deduplicatedActivityVersion(200, true, hour)
+        assertTrue(corrected > old)
+        assertTrue(HealthRecordIds.deduplicatedActivityVersion(201, true, hour) > corrected)
+        assertEquals(corrected, HealthRecordIds.deduplicatedActivityVersion(200, true, hour))
+    }
+
+    @Test
     fun ids_areStableAndPrefixed() {
         assertEquals("mifit-steps-1700000000", HealthRecordIds.steps(1_700_000_000L))
         assertEquals("mifit-hr-1700000000", HealthRecordIds.heartRateSample(1_700_000_000L))

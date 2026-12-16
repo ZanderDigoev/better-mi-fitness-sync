@@ -3,11 +3,11 @@ package com.bettermifitness.sync.data.repository
 import com.bettermifitness.sync.data.MiSessionManager
 import com.bettermifitness.sync.data.SessionRefreshResult
 import com.bettermifitness.sync.data.api.HeartRateEntry
-import com.bettermifitness.sync.data.api.FitnessResponse
 import com.bettermifitness.sync.data.api.SleepEntry
 import com.bettermifitness.sync.data.api.WeightMeasurement
 import com.bettermifitness.sync.data.api.WorkoutSession
 import com.bettermifitness.sync.data.parse.MiFitnessParsers
+import com.bettermifitness.sync.data.parse.RawFitnessEntry
 import com.bettermifitness.sync.data.parse.toRaw
 import com.bettermifitness.sync.data.preferences.SyncPreferences
 import com.bettermifitness.sync.health.HealthDataNormalizer
@@ -15,6 +15,7 @@ import com.bettermifitness.sync.health.HealthStore
 import com.bettermifitness.sync.health.HealthTimePolicy
 import com.mifitness.miclient.api.MiApiException
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,12 +148,9 @@ class HealthRepository(
                 async { syncRestingHeartRate(from, to) }
             } else null
             // Sleep rows are fetched once and shared with HRV (derived from sleep payloads).
-            // Modern segments plus legacy watch reports (APK FitnessPersistKey).
             val sleepRows = if ("sleep" in enabled || "hrv" in enabled) {
                 async {
-                    fetchSemaphore.withPermit {
-                        api.getLatest("sleep,watch_night_sleep,watch_daytime_sleep", limit = 30)
-                    }
+                    fetchSemaphore.withPermit { fetchSleepRows(from, to) }
                 }
             } else null
             // Steps rows are fetched once and shared with distance (same minute stream).
@@ -171,7 +169,7 @@ class HealthRepository(
                 async {
                     try {
                         fetchSemaphore.withPermit {
-                            MiFitnessParsers.parseWorkouts(api.getSportRecordsByTime(from, to))
+                            MiFitnessParsers.parseWorkouts(api.getSportRecordsByTime(startOfActivityHour(from), to))
                         }
                     } catch (_: Exception) {
                         emptyList()
@@ -270,7 +268,7 @@ class HealthRepository(
                 temperature,
                 vo2Max,
             ).forEach { it.await() }
-            sleepRows?.await()
+            // Sleep and HRV each handle the shared failure inside runMetric.
             stepsRows?.await()
             overlapWorkouts?.await()
             hrRows?.await()
@@ -337,26 +335,49 @@ class HealthRepository(
 
     suspend fun syncSleep(from: String, to: String) {
         runMetric("sleep") {
-            // Modern segments plus legacy watch reports (APK FitnessPersistKey).
-            val response = api.getLatest("sleep,watch_night_sleep,watch_daytime_sleep", limit = 30)
-            val sessions = MiFitnessParsers.parseSleepSessions(
-                response.result?.dataList.orEmpty().map { it.toRaw() },
-            )
+            val sessions = MiFitnessParsers.parseSleepSessions(fetchSleepRows(from, to))
             if (sessions.isNotEmpty()) healthWriter.writeSleep(sessions)
             sessions.size
         }
     }
 
     private suspend fun syncSleep(
-        sleepRows: kotlinx.coroutines.Deferred<FitnessResponse<SleepEntry>>,
+        sleepRows: kotlinx.coroutines.Deferred<List<RawFitnessEntry>>,
     ) {
         runMetric("sleep") {
-            val sessions = MiFitnessParsers.parseSleepSessions(
-                sleepRows.await().result?.dataList.orEmpty().map { it.toRaw() },
-            )
+            val sessions = MiFitnessParsers.parseSleepSessions(sleepRows.await())
             if (sessions.isNotEmpty()) healthWriter.writeSleep(sessions)
             sessions.size
         }
+    }
+
+    /**
+     * Sleep rows from latest + by-time, merged (issue #62).
+     *
+     * `getLatest` alone can be dominated by phone-inferred `hlth.gen_*`
+     * rows on CN accounts (limit is shared across `sid` streams), crowding
+     * out the wearable's staged sessions. Fetching `sleep` by time for the
+     * sync window guarantees the wearable rows are present; the parser
+     * deduplicates the overlap and drops phone sleep that overlaps a
+     * wearable session. Modern segments plus legacy watch reports
+     * (APK FitnessPersistKey) still come from latest.
+     */
+    private suspend fun fetchSleepRows(from: String, to: String): List<RawFitnessEntry> {
+        val latest = api.getLatest("sleep,watch_night_sleep,watch_daytime_sleep", limit = 30)
+            .result?.dataList.orEmpty().map { it.toRaw() }
+        val byTime = try {
+            fetchAllByTime("sleep", from, to).map { it.toRaw() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: MiApiException.AuthExpired) {
+            throw e
+        } catch (e: Exception) {
+            // A regional endpoint may reject by-time queries. Keep the existing latest
+            // behavior only if it yielded parseable data; don't turn a failure into empty success.
+            if (MiFitnessParsers.parseSleepSessions(latest).isEmpty()) throw e
+            emptyList()
+        }
+        return latest + byTime
     }
 
     /**
@@ -365,22 +386,17 @@ class HealthRepository(
      */
     suspend fun syncHrv(from: String, to: String) {
         runMetric("hrv") {
-            val response = api.getLatest("sleep,watch_night_sleep,watch_daytime_sleep", limit = 30)
-            val samples = MiFitnessParsers.parseHrvSamples(
-                response.result?.dataList.orEmpty().map { it.toRaw() },
-            )
+            val samples = MiFitnessParsers.parseHrvSamples(fetchSleepRows(from, to))
             if (samples.isNotEmpty()) healthWriter.writeHrv(samples)
             samples.size
         }
     }
 
     private suspend fun syncHrv(
-        sleepRows: kotlinx.coroutines.Deferred<FitnessResponse<SleepEntry>>,
+        sleepRows: kotlinx.coroutines.Deferred<List<RawFitnessEntry>>,
     ) {
         runMetric("hrv") {
-            val samples = MiFitnessParsers.parseHrvSamples(
-                sleepRows.await().result?.dataList.orEmpty().map { it.toRaw() },
-            )
+            val samples = MiFitnessParsers.parseHrvSamples(sleepRows.await())
             if (samples.isNotEmpty()) healthWriter.writeHrv(samples)
             samples.size
         }
@@ -747,17 +763,25 @@ class HealthRepository(
         to: String,
         maxPages: Int = 60,
     ): List<HeartRateEntry> {
+        // A lower corrected total may replace a previously synced hourly record. Fetch
+        // the complete starting hour rather than replacing it with a truncated sample.
+        val queryFrom = if (key == "steps" || key == "calories") startOfActivityHour(from) else from
         val all = mutableListOf<HeartRateEntry>()
         var next: String? = null
         var pages = 0
         while (pages < maxPages) {
-            val res = api.getDataByTime(key, from, to, next).result ?: break
+            val res = api.getDataByTime(key, queryFrom, to, next).result ?: break
             all += res.dataList
             pages++
             if (!res.hasMore || res.nextKey.isNullOrEmpty()) break
             next = res.nextKey
         }
         return all
+    }
+
+    private fun startOfActivityHour(from: String): String {
+        val seconds = Instant.parse(from).epochSeconds
+        return Instant.fromEpochSeconds(seconds - seconds.mod(3_600L)).toString()
     }
 
     private suspend fun fetchAllMedicalByTime(

@@ -1,51 +1,155 @@
 package com.bettermifitness.sync.notification
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.bettermifitness.sync.shared.R
 import com.bettermifitness.sync.sync.SyncProgressNotifier
 import io.github.d4viddf.hyperisland_kit.HyperIslandNotification
 import io.github.d4viddf.hyperisland_kit.HyperPicture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-class AndroidSyncProgressNotifier(
-    private val context: Context,
-) : SyncProgressNotifier {
-
-    private val notificationManager =
-        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+class AndroidSyncProgressNotifier(private val context: Context) : SyncProgressNotifier {
+    private val manager = context.getSystemService(NotificationManager::class.java)
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private var dismissJob: Job? = null
 
-    private val iconRes: Int by lazy {
-        val res = context.resources.getIdentifier(
-            "ic_sync_notification",
-            "drawable",
-            context.packageName,
-        )
-        if (res != 0) res else android.R.drawable.ic_popup_sync
+    private val iconId: Int by lazy {
+        @Suppress("DiscouragedApi") // The icon lives in the application, not this Android library.
+        val appIcon = context.resources.getIdentifier("ic_sync_notification", "drawable", context.packageName)
+        if (appIcon != 0) appIcon else android.R.drawable.ic_popup_sync
     }
 
-    private val contentIntent: PendingIntent? by lazy {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-        if (launchIntent != null) {
-            PendingIntent.getActivity(
-                context,
-                0,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        } else null
+    private val launchApp: PendingIntent? by lazy {
+        context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { pendingIntent(0, it) }
+    }
+    private val launchPanel: PendingIntent by lazy {
+        val intent = Intent(context, SyncIslandActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        pendingIntent(1, intent)
+    }
+
+    init {
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            context.getString(R.string.island_channel),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = context.getString(R.string.island_channel_description)
+            enableVibration(false)
+            setSound(null, null)
+            setShowBadge(false)
+        }
+        manager?.createNotificationChannel(channel)
+    }
+
+    @Synchronized
+    override fun onSyncStarted(total: Int) {
+        dismissJob?.cancel()
+        context.syncIslandPreferences().edit().remove(LAST_RESULT).apply()
+        publish(IslandProgress.start(total))
+    }
+
+    @Synchronized
+    override fun onProgress(done: Int, total: Int, currentMetricName: String) {
+        val current = mutableProgress.value ?: return
+        if (current.total != total) return
+        val next = current.advance(done, currentMetricName)
+        if (next != current) publish(next)
+    }
+
+    @Synchronized
+    override fun onSyncFinished(success: Boolean, message: String?) {
+        val current = mutableProgress.value ?: return
+        if (current.result != null) return
+        val finished = current.finish(success)
+        context.syncIslandPreferences().edit().putBoolean(LAST_RESULT, success).apply()
+        publish(finished)
+        if (success) {
+            dismissJob = scope.launch {
+                delay(AUTO_DISMISS_DELAY_MS)
+                synchronized(this@AndroidSyncProgressNotifier) {
+                    if (mutableProgress.value === finished) manager?.cancel(NOTIFICATION_ID)
+                }
+            }
+        }
+    }
+
+    private fun pendingIntent(requestCode: Int, intent: Intent): PendingIntent = PendingIntent.getActivity(
+        context,
+        requestCode,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun publish(progress: IslandProgress) {
+        mutableProgress.value = progress
+        if (!canPost()) return
+        val text = progress.displayText(context)
+        val running = progress.result == null
+        val title = context.getString(R.string.island_title)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(iconId)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(launchApp)
+            .setOngoing(running)
+            .setAutoCancel(!running)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setCategory(if (running) NotificationCompat.CATEGORY_PROGRESS else NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        if (running) builder.setProgress(progress.total, progress.done, progress.total == 0)
+        attachIsland(builder, progress, title, text)
+        try {
+            manager?.notify(NOTIFICATION_ID, builder.build())
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not post sync progress", e)
+        }
+    }
+
+    private fun canPost(): Boolean = manager?.areNotificationsEnabled() == true && (
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+
+    private fun attachIsland(builder: NotificationCompat.Builder, progress: IslandProgress, title: String, text: String) {
+        try {
+            // Keep the notification ID, business name and ticker fixed across the run;
+            // do not request another floating presentation while publishing progress.
+            val island = HyperIslandNotification.Builder(context, "sync_progress", title)
+                .setEnableFloat(false)
+                .setIslandFirstFloat(false)
+                .setSmallWindowTarget(SyncIslandActivity::class.java.name)
+                .setIslandConfig(dismissible = true, needCloseAnimation = true)
+                .addPicture(HyperPicture(PIC_KEY_SYNC, Icon.createWithResource(context, iconId)))
+                .setBaseInfo(title = title, content = text, pictureKey = PIC_KEY_SYNC)
+                .setSmallIslandCircularProgress(PIC_KEY_SYNC, progress.percent, BRAND_ORANGE_HEX)
+                .setBigIslandProgressCircle(PIC_KEY_SYNC, title, progress.percent, BRAND_ORANGE_HEX)
+            val assets = island.buildResourceBundle()
+            if (assets.isEmpty) return // Toolkit rejected this device or focus permission.
+            builder.addExtras(assets)
+            builder.extras.putString("miui.focus.param", island.buildJsonParam())
+            builder.setContentIntent(launchPanel)
+        } catch (e: RuntimeException) {
+            Log.d(TAG, "Using standard sync notification", e)
+        }
     }
 
     companion object {
@@ -55,202 +159,27 @@ class AndroidSyncProgressNotifier(
         private const val AUTO_DISMISS_DELAY_MS = 8000L
         private const val BRAND_ORANGE_HEX = "#FF6B35"
         private const val PIC_KEY_SYNC = "sync_icon"
-        private const val NOTIFICATION_TITLE = "Mi Fit sync"
-    }
+        private const val LAST_RESULT = "last_result"
+        private val mutableProgress = MutableStateFlow<IslandProgress?>(null)
+        internal val progress = mutableProgress.asStateFlow()
 
-    private fun isXiaomi(): Boolean {
-        val m = Build.MANUFACTURER
-        val b = Build.BRAND
-        return m.equals("Xiaomi", ignoreCase = true) ||
-            b.equals("Xiaomi", ignoreCase = true) ||
-            b.equals("POCO", ignoreCase = true) ||
-            b.equals("Redmi", ignoreCase = true)
-    }
-
-    init {
-        createChannel()
-    }
-
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                notificationManager?.deleteNotificationChannel("sync_progress_channel")
-                notificationManager?.deleteNotificationChannel("sync_progress_v4")
-            } catch (_: Exception) {}
-
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "Синхронизация данных",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply {
-                description = "Прогресс синхронизации данных Mi Fitness с Health Connect"
-                enableVibration(false)
-                setSound(null, null)
-                setShowBadge(false)
-                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-            }
-            notificationManager?.createNotificationChannel(channel)
+        internal fun lastResult(context: Context): IslandProgress? {
+            val preferences = context.syncIslandPreferences()
+            return if (preferences.contains(LAST_RESULT)) {
+                IslandProgress.start(1).finish(preferences.getBoolean(LAST_RESULT, false))
+            } else null
         }
     }
+}
 
-    private fun hasPermission(): Boolean {
-        val manager = notificationManager ?: return false
-        if (!manager.areNotificationsEnabled()) {
-            Log.w(TAG, "Notifications are disabled in system app settings")
-            return false
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                Log.w(TAG, "POST_NOTIFICATIONS runtime permission not granted")
-            }
-            return granted
-        }
-        return true
-    }
+private fun Context.syncIslandPreferences() = getSharedPreferences("sync_island", Context.MODE_PRIVATE)
 
-    private fun attachHyperIslandExtras(
-        builder: NotificationCompat.Builder,
-        title: String,
-        text: String,
-        percent: Int,
-        isFinished: Boolean = false,
-    ) {
-        try {
-            if (isXiaomi()) {
-                val icon = Icon.createWithResource(context, iconRes)
-                val pic = HyperPicture(PIC_KEY_SYNC, icon)
-                val island = HyperIslandNotification.Builder(context, "sync_progress", text)
-                    .addPicture(pic)
-                    .setSmallIslandCircularProgress(
-                        PIC_KEY_SYNC,
-                        percent,
-                        BRAND_ORANGE_HEX,
-                        null,
-                        false,
-                    )
-                    .setBigIslandProgressCircle(
-                        PIC_KEY_SYNC,
-                        title,
-                        percent,
-                        BRAND_ORANGE_HEX,
-                        false,
-                    )
-
-                if (isFinished) {
-                    island.setCancel(true)
-                }
-
-                val bundle = island.buildResourceBundle()
-                val jsonParam = island.buildJsonParam()
-
-                builder.addExtras(bundle)
-                builder.extras.putString("miui.focus.param", jsonParam)
-                Log.d(TAG, "Attached HyperIsland payload for progress: $percent%")
-            }
-        } catch (e: Throwable) {
-            Log.w(TAG, "HyperIsland attachment fallback: ${e.message}")
-        }
-    }
-
-    override fun onSyncStarted(total: Int) {
-        if (!hasPermission()) return
-        val title = NOTIFICATION_TITLE
-        val text = "Запуск синхронизации (0 из $total)..."
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(iconRes)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(contentIntent)
-            .setProgress(total, 0, false)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-        attachHyperIslandExtras(builder, title, text, 0)
-
-        try {
-            notificationManager?.notify(NOTIFICATION_ID, builder.build())
-            Log.d(TAG, "Posted sync start notification")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to post sync start notification", e)
-        }
-    }
-
-    override fun onProgress(done: Int, total: Int, currentMetricName: String) {
-        if (!hasPermission()) return
-        val percent = if (total > 0) (done * 100) / total else 0
-        val text = if (currentMetricName.isNotBlank()) {
-            "$currentMetricName ($done из $total, $percent%)"
-        } else {
-            "Синхронизация ($done из $total, $percent%)"
-        }
-        val title = NOTIFICATION_TITLE
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(iconRes)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(contentIntent)
-            .setProgress(total, done, false)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-        attachHyperIslandExtras(builder, title, text, percent)
-
-        try {
-            notificationManager?.notify(NOTIFICATION_ID, builder.build())
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to update sync progress notification", e)
-        }
-    }
-
-    override fun onSyncFinished(success: Boolean, message: String?) {
-        if (!hasPermission()) return
-        val title = NOTIFICATION_TITLE
-        val text = if (success) "Синхронизация завершена" else (message ?: "Ошибка синхронизации")
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(iconRes)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setContentIntent(contentIntent)
-            .setProgress(0, 0, false)
-            .setOngoing(false)
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-
-        attachHyperIslandExtras(builder, title, text, 100, isFinished = true)
-
-        try {
-            notificationManager?.notify(NOTIFICATION_ID, builder.build())
-            Log.d(TAG, "Posted sync finished notification: $text")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to post sync finish notification", e)
-        }
-
-        if (success) {
-            scope.launch {
-                delay(AUTO_DISMISS_DELAY_MS)
-                try {
-                    notificationManager?.cancel(NOTIFICATION_ID)
-                } catch (_: Exception) {}
-            }
-        }
+internal fun IslandProgress.displayText(context: Context): String = when (result) {
+    true -> context.getString(R.string.island_succeeded)
+    false -> context.getString(R.string.island_failed)
+    null -> if (metric.isBlank()) {
+        context.getString(R.string.island_count, done, total)
+    } else {
+        context.getString(R.string.island_metric_count, metric, done, total)
     }
 }

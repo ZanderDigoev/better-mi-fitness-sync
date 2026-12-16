@@ -190,10 +190,11 @@ actual class HealthWriter : HealthStore {
             // overwrites previously synced inflated history (issue #51).
             val metadata = mapOf<Any?, Any?>(
                 HKMetadataKeySyncIdentifier to HealthRecordIds.steps(timestamp),
-                HKMetadataKeySyncVersion to HealthRecordIds.counterVersion(
+                HKMetadataKeySyncVersion to HealthRecordIds.deduplicatedActivityVersion(
                     record.steps.toLong(),
+                    record.workoutAdjusted,
                     timestamp,
-                ) + if (record.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                ),
             )
             HKQuantitySample.quantitySampleWithType(
                 quantityType = stepsType,
@@ -250,10 +251,11 @@ actual class HealthWriter : HealthStore {
                     HKMetadataKeySyncIdentifier to HealthRecordIds.distance(s.startTime),
                     // Counter-based so mid-day growth still wins; adjusted buckets carry a
                     // bump so the correction overwrites inflated history (issue #51).
-                    HKMetadataKeySyncVersion to HealthRecordIds.counterVersion(
+                    HKMetadataKeySyncVersion to HealthRecordIds.deduplicatedActivityVersion(
                         (s.meters * 1000).roundToLong(),
+                        s.workoutAdjusted,
                         s.startTime,
-                    ) + if (s.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                    ),
                 ),
             )
         }
@@ -277,10 +279,11 @@ actual class HealthWriter : HealthStore {
                     HKMetadataKeySyncIdentifier to HealthRecordIds.activeCalories(s.startTime),
                     // Counter-based so mid-day growth still wins; adjusted buckets carry a
                     // bump so the correction overwrites inflated history (issue #51).
-                    HKMetadataKeySyncVersion to HealthRecordIds.counterVersion(
+                    HKMetadataKeySyncVersion to HealthRecordIds.deduplicatedActivityVersion(
                         (s.kilocalories * 1000).roundToLong(),
+                        s.workoutAdjusted,
                         s.startTime,
-                    ) + if (s.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                    ),
                 ),
             )
         }

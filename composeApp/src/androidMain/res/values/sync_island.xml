@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="island_title" translatable="false">Mi Fit sync</string>
+    <string name="island_channel">Sync progress</string>
+    <string name="island_channel_description">Mi Fitness to Health Connect sync progress</string>
+    <string name="island_count">Syncing · %1$d of %2$d</string>
+    <string name="island_metric_count">%1$s · %2$d of %3$d</string>
+    <string name="island_succeeded">Sync complete</string>
+    <string name="island_failed">Sync could not finish</string>
+    <string name="island_idle">No sync is running</string>
+    <string name="island_open_app">Open app</string>
+    <string name="island_close">Close</string>
+</resources>

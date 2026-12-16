@@ -100,6 +100,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".notification.SyncIslandActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}.syncIsland"
+            android:theme="@style/Theme.BetterMiFitnessSync.Island" />
+
         <!-- Required so Health Connect can show this app in App permissions -->
         <activity-alias
             android:name="ViewPermissionUsageActivity"

@@ -291,8 +291,7 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                     // Higher step counts during the day should replace earlier partial buckets.
                     // Workout-adjusted buckets carry a bump so the (lower) corrected value
                     // still overwrites previously synced inflated history (issue #51).
-                    clientRecordVersion = HealthRecordIds.counterVersion(record.steps.toLong(), ts) +
-                        if (record.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                    clientRecordVersion = HealthRecordIds.deduplicatedActivityVersion(record.steps.toLong(), record.workoutAdjusted, ts),
                 ),
             )
         }
@@ -315,10 +314,11 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                     clientRecordId = HealthRecordIds.distance(s.startTime),
                     // Counter-based so mid-day growth still wins; adjusted buckets carry a
                     // bump so the correction overwrites inflated history (issue #51).
-                    clientRecordVersion = HealthRecordIds.counterVersion(
+                    clientRecordVersion = HealthRecordIds.deduplicatedActivityVersion(
                         (s.meters * 1000).roundToLong(),
+                        s.workoutAdjusted,
                         s.startTime,
-                    ) + if (s.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                    ),
                 ),
             )
         }
@@ -341,10 +341,11 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                     clientRecordId = HealthRecordIds.activeCalories(s.startTime),
                     // Counter-based so mid-day growth still wins; adjusted buckets carry a
                     // bump so the correction overwrites inflated history (issue #51).
-                    clientRecordVersion = HealthRecordIds.counterVersion(
+                    clientRecordVersion = HealthRecordIds.deduplicatedActivityVersion(
                         (s.kilocalories * 1000).roundToLong(),
+                        s.workoutAdjusted,
                         s.startTime,
-                    ) + if (s.workoutAdjusted) HealthRecordIds.WORKOUT_ADJUSTMENT_VERSION_BUMP else 0L,
+                    ),
                 ),
             )
         }
