@@ -3,6 +3,7 @@ package com.bettermifitness.sync.data.preferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import com.bettermifitness.sync.AutoSyncPlatform
 import com.mifitness.miclient.auth.MiCredentials
 import kotlinx.coroutines.flow.Flow
 
@@ -49,6 +50,7 @@ class TokenStore(
         // sign-in presents the same install instead of a new device (no repeat OTP).
         val deviceId = credentials.loadDeviceId()
         dataStore.edit { it.clear() }
+        AutoSyncPlatform.cancelManualSync()
         credentials.restoreDeviceId(deviceId.ifBlank { credentials.ensureDeviceId() })
     }
 

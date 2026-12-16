@@ -11,6 +11,8 @@ import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -22,28 +24,29 @@ class MiSessionManager(
     private val credentialsStore: CredentialsPort,
     private val miAuth: MiAuth,
 ) : SyncSessionPort {
-    private var dataClient: MiDataClient? = null
-    private var directApi: MiDirectApi? = null
+    private class ActiveSession(val userId: String, val client: MiDataClient) {
+        val api = MiDirectApi(client)
+    }
+
+    private val activeSession = MutableStateFlow<ActiveSession?>(null)
     private val refreshMutex = Mutex()
 
     /** The active API client. Throws if not logged in. */
     val api: MiDirectApi
-        get() = directApi ?: throw IllegalStateException("Not logged in — call activate() first")
+        get() = activeSession.value?.api ?: throw IllegalStateException("Not logged in — call activate() first")
 
-    val isActive: Boolean get() = directApi != null
+    val isActive: Boolean get() = activeSession.value != null
+    override val activeUserIdOrNull: String? get() = activeSession.value?.userId
 
     /** Activates the session with fresh credentials (called after login). */
     fun activate(credentials: MiCredentials) {
-        dataClient?.close()
-        dataClient = MiDataClient(credentials)
-        directApi = MiDirectApi(dataClient!!)
+        val replacement = ActiveSession(credentials.userId, MiDataClient(credentials))
+        activeSession.getAndUpdate { replacement }?.client?.close()
     }
 
     /** Clears the session (called on logout). */
     fun clear() {
-        dataClient?.close()
-        dataClient = null
-        directApi = null
+        activeSession.getAndUpdate { null }?.client?.close()
     }
 
     /**
