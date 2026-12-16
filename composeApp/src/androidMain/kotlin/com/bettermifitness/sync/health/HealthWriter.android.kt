@@ -55,6 +55,7 @@ import com.bettermifitness.sync.data.api.TemperatureSample
 import com.bettermifitness.sync.data.api.Vo2MaxSample
 import com.bettermifitness.sync.data.api.WeightMeasurement
 import com.bettermifitness.sync.data.api.WorkoutSession
+import com.bettermifitness.sync.data.api.leanMassForHealth
 import java.time.Instant
 import kotlin.math.roundToLong
 
@@ -406,21 +407,21 @@ actual class HealthWriter(private val context: Context) : HealthStore {
             insertChunked(boneRecords)
         } catch (_: Exception) { }
 
-        val muscleRecords = clean.mapNotNull { m ->
-            val muscle = m.muscleMassKg ?: return@mapNotNull null
+        val leanMassRecords = clean.mapNotNull { m ->
+            val leanMass = m.leanMassForHealth() ?: return@mapNotNull null
             val time = Instant.ofEpochSecond(m.timestamp)
             LeanBodyMassRecord(
                 time = time,
                 zoneOffset = ZoneOffsetResolver.fromMiOrSystem(m.tzIn15Min, time),
-                mass = Mass.kilograms(muscle),
+                mass = Mass.kilograms(leanMass),
                 metadata = Metadata.manualEntry(
                     clientRecordId = HealthRecordIds.leanBodyMass(m.timestamp),
-                    clientRecordVersion = HealthRecordIds.version(m.timestamp, muscle, m.tzIn15Min),
+                    clientRecordVersion = HealthRecordIds.version(m.timestamp, leanMass, m.tzIn15Min),
                 ),
             )
         }
         try {
-            insertChunked(muscleRecords)
+            insertChunked(leanMassRecords)
         } catch (_: Exception) { }
 
         val bmrRecords = clean.mapNotNull { m ->
@@ -672,8 +673,8 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                 null
             }
 
-            val muscleMass = try {
-                val muscleResponse = client.readRecords(
+            val leanMass = try {
+                val leanMassResponse = client.readRecords(
                     ReadRecordsRequest(
                         LeanBodyMassRecord::class,
                         timeRangeFilter = TimeRangeFilter.between(
@@ -682,7 +683,7 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                         ),
                     ),
                 )
-                muscleResponse.records
+                leanMassResponse.records
                     .filter { !isSelfWritten(it.metadata.clientRecordId, it.metadata.dataOrigin.packageName) }
                     .minByOrNull { kotlin.math.abs(it.time.epochSecond - r.time.epochSecond) }
                     ?.mass?.inKilograms
@@ -705,7 +706,6 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                     .filter { !isSelfWritten(it.metadata.clientRecordId, it.metadata.dataOrigin.packageName) }
                     .minByOrNull { kotlin.math.abs(it.time.epochSecond - r.time.epochSecond) }
                     ?.basalMetabolicRate?.inKilocaloriesPerDay
-                    ?.let { kotlin.math.round(it) }
             } catch (_: Exception) {
                 null
             }
@@ -735,7 +735,7 @@ actual class HealthWriter(private val context: Context) : HealthStore {
                 timestamp = ts,
                 weightKg = kg,
                 bodyFatPercent = fatPercent,
-                muscleMassKg = muscleMass,
+                leanBodyMassKg = leanMass,
                 boneMassKg = boneMass,
                 basalMetabolismKcal = bmr,
                 waterPercent = waterPercent,

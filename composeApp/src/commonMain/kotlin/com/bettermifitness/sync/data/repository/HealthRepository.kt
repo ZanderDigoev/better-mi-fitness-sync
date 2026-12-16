@@ -5,7 +5,11 @@ import com.bettermifitness.sync.data.SessionRefreshResult
 import com.bettermifitness.sync.data.api.HeartRateEntry
 import com.bettermifitness.sync.data.api.SleepEntry
 import com.bettermifitness.sync.data.api.WeightMeasurement
+import com.bettermifitness.sync.data.api.WeightUploadResult
 import com.bettermifitness.sync.data.api.WorkoutSession
+import com.bettermifitness.sync.data.api.mergeMatchingHealthComposition
+import com.bettermifitness.sync.data.api.muscleValuesForMi
+import com.bettermifitness.sync.data.api.reportedMuscleValues
 import com.bettermifitness.sync.data.parse.MiFitnessParsers
 import com.bettermifitness.sync.data.parse.RawFitnessEntry
 import com.bettermifitness.sync.data.parse.toRaw
@@ -13,6 +17,7 @@ import com.bettermifitness.sync.data.preferences.SyncPreferences
 import com.bettermifitness.sync.health.HealthDataNormalizer
 import com.bettermifitness.sync.health.HealthStore
 import com.bettermifitness.sync.health.HealthTimePolicy
+import com.bettermifitness.sync.i18n.L10n
 import com.mifitness.miclient.api.MiApiException
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -513,8 +518,7 @@ class HealthRepository(
             // Only one side has data
             if (miLatest == null && hcLatest != null) {
                 // HC newer -> Mi
-                val ok = api.uploadWeight(hcLatest)
-                return@runMetric if (ok) 1 else throw IllegalStateException("Mi weight upload failed")
+                return@runMetric uploadWeightToMi(hcLatest)
             }
             if (miLatest != null && hcLatest == null) {
                 healthWriter.writeWeight(listOf(miLatest))
@@ -528,19 +532,20 @@ class HealthRepository(
             val weightDiff = kotlin.math.abs(hc.weightKg - mi.weightKg)
             // Same instant and effectively same weight -> already synced, unless one side has richer metrics
             if (kotlin.math.abs(deltaSec) < 60 && weightDiff < 0.05) {
+                val miMuscle = mi.reportedMuscleValues()
+                val hcMuscle = hc.muscleValuesForMi()
                 val hcHasExtra = (hc.waterPercent != null && mi.waterPercent == null) ||
                     (hc.bodyFatPercent != null && mi.bodyFatPercent == null) ||
-                    (hc.muscleMassKg != null && mi.muscleMassKg == null) ||
+                    (miMuscle == null && hcMuscle != null) ||
                     (hc.boneMassKg != null && mi.boneMassKg == null) ||
                     (hc.basalMetabolismKcal != null && mi.basalMetabolismKcal == null)
                 if (hcHasExtra) {
-                    val ok = api.uploadWeight(hc)
-                    if (!ok) throw IllegalStateException("Mi weight upload failed")
-                    return@runMetric 1
+                    return@runMetric uploadWeightToMi(mi.mergeMatchingHealthComposition(hc))
                 }
                 val miHasExtra = (mi.waterPercent != null && hc.waterPercent == null) ||
                     (mi.bodyFatPercent != null && hc.bodyFatPercent == null) ||
-                    (mi.muscleMassKg != null && hc.muscleMassKg == null) ||
+                    ((miMuscle != null || mi.leanBodyMassKg != null) &&
+                        hc.leanBodyMassKg == null && hcMuscle == null) ||
                     (mi.boneMassKg != null && hc.boneMassKg == null) ||
                     (mi.basalMetabolismKcal != null && hc.basalMetabolismKcal == null)
                 if (miHasExtra) {
@@ -551,9 +556,7 @@ class HealthRepository(
             }
             if (deltaSec > 60) {
                 // HC newer -> Mi (preserve timestamp)
-                val ok = api.uploadWeight(hc)
-                if (!ok) throw IllegalStateException("Mi weight upload failed")
-                1
+                uploadWeightToMi(hc)
             } else if (deltaSec < -60) {
                 // Mi newer -> HC
                 healthWriter.writeWeight(listOf(mi))
@@ -561,9 +564,7 @@ class HealthRepository(
             } else {
                 // Within 60s threshold but different weight: treat larger timestamp as winner
                 if (hc.timestamp > mi.timestamp) {
-                    val ok = api.uploadWeight(hc)
-                    if (!ok) throw IllegalStateException("Mi weight upload failed")
-                    1
+                    uploadWeightToMi(hc)
                 } else if (mi.timestamp > hc.timestamp) {
                     healthWriter.writeWeight(listOf(mi))
                     1
@@ -573,6 +574,20 @@ class HealthRepository(
             }
         }
     }
+
+    private suspend fun uploadWeightToMi(measurement: WeightMeasurement): Int =
+        when (val result = api.uploadWeight(measurement)) {
+            WeightUploadResult.Accepted -> 1
+            is WeightUploadResult.AcceptedWithDroppedComposition -> throw IllegalStateException(
+                L10n.textFmt(
+                    L10n.weightCompositionRejected,
+                    result.rejectionCode,
+                    result.droppedFields.joinToString(", "),
+                ),
+            )
+            is WeightUploadResult.Rejected ->
+                throw IllegalStateException("Mi weight upload failed (${result.code})")
+        }
 
     /** Legacy window-based weight (kept for tests); now delegates to bidirectional. */
     suspend fun syncWeight(from: String, to: String) { syncWeightBidirectional() }

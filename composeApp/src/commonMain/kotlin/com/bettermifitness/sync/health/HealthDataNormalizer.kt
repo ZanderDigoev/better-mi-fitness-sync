@@ -396,15 +396,15 @@ object HealthDataNormalizer {
             if (!usablePoint(t, nowEpochSeconds)) continue
             if (m.weightKg !in 1.0..500.0) continue
             val fat = m.bodyFatPercent?.takeIf { it in 1.0..70.0 }
-            byTime[t] = WeightMeasurement(
+            byTime[t] = m.copy(
                 timestamp = t,
-                weightKg = m.weightKg,
                 bodyFatPercent = fat,
-                muscleMassKg = m.muscleMassKg?.takeIf { it in 1.0..200.0 },
+                muscleMassKg = m.muscleMassKg?.takeIf { it > 0.0 && it <= m.weightKg },
+                musclePercent = m.musclePercent?.takeIf { it in 1.0..100.0 },
+                leanBodyMassKg = m.leanBodyMassKg?.takeIf { it > 0.0 && it <= m.weightKg },
                 boneMassKg = m.boneMassKg?.takeIf { it in 0.1..50.0 },
                 basalMetabolismKcal = m.basalMetabolismKcal?.takeIf { it in 200.0..10_000.0 },
                 waterPercent = m.waterPercent?.takeIf { it in 1.0..95.0 },
-                tzIn15Min = m.tzIn15Min,
             )
         }
         return byTime.values.sortedBy { it.timestamp }

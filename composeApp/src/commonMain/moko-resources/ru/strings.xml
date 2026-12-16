@@ -11,6 +11,7 @@
     <string name="health_checking">Проверка…</string>
     <string name="health_not_available">Служба здоровья недоступна на этом устройстве.</string>
     <string name="health_permissions_incomplete">Разрешения на запись неполные — предоставьте доступ и попробуйте снова.</string>
+    <string name="weight_composition_rejected">Вес синхронизирован, но Mi Fitness отклонил часть показателей состава тела (код %1$d): %2$s.</string>
     <string name="health_status_check_failed">Не удалось проверить состояние службы здоровья.</string>
     <string name="health_write_failed">Служба здоровья недоступна.</string>
 

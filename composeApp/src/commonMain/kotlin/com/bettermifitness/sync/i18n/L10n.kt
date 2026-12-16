@@ -53,6 +53,7 @@ object L10n {
     val healthChecking get() = MR.strings.health_checking
     val healthNotAvailable get() = MR.strings.health_not_available
     val healthPermissionsIncomplete get() = MR.strings.health_permissions_incomplete
+    val weightCompositionRejected get() = MR.strings.weight_composition_rejected
     val healthStatusCheckFailed get() = MR.strings.health_status_check_failed
     val healthWriteFailed get() = MR.strings.health_write_failed
 

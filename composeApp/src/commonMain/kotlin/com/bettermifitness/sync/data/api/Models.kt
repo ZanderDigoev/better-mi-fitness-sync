@@ -184,6 +184,8 @@ data class WeightMeasurement(
     val waterPercent: Double? = null,
     /** Mi `timezone` field: offset in units of 15 minutes. */
     val tzIn15Min: Int? = null,
+    val musclePercent: Double? = null,
+    val leanBodyMassKg: Double? = null,
 )
 
 // --- Workouts ---
